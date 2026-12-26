@@ -1,7 +1,7 @@
 // Recepten service worker: netwerk eerst (altijd de nieuwste versie als er
 // verbinding is), cache als terugval zodat de app ook offline opent.
-const CACHE = "recepten-v1.2";
-const BESTANDEN = ["./", "index.html", "style.css?v=3", "app.js?v=3", "manifest.json", "recepten.json", "icon-192.png?v=1", "icon-512.png?v=1"];
+const CACHE = "recepten-v1.3";
+const BESTANDEN = ["./", "index.html", "style.css?v=4", "app.js?v=4", "manifest.json", "recepten.json", "icon-192.png?v=1", "icon-512.png?v=1"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(BESTANDEN)).then(() => self.skipWaiting()));
