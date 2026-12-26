@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Recepten">
-<link rel="stylesheet" href="style.css?v=1">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <div id="update-banner" class="update-banner" hidden>
@@ -26,10 +26,20 @@
 
 <footer>
   <span id="versie"></span>
+  <div class="backup">
+    <p class="backup-uitleg">Je favorieten, datums en opmerkingen staan alleen op dit toestel.
+    Maak af en toe een back-up, of verhuis ze naar een ander toestel.</p>
+    <div class="backup-knoppen">
+      <button type="button" id="backup-export">Back-up downloaden</button>
+      <button type="button" id="backup-import">Back-up importeren</button>
+      <input type="file" id="backup-bestand" accept="application/json,.json" hidden>
+    </div>
+    <p id="backup-melding" class="backup-melding" hidden></p>
+  </div>
 </footer>
 
 <div id="toast" class="toast" hidden></div>
 
-<script src="app.js?v=1"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>
