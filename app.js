@@ -1,10 +1,11 @@
 "use strict";
-const APP_VERSIE = "1.1";
+const APP_VERSIE = "1.2";
 const CATEGORIEEN = ["Varken", "Gevogelte", "Vis", "Divers", "Rund & kalf"];
 const NIVEAUS = ["Beginner", "Intermediate", "Expert"];
 const FAV_SLEUTEL = "recepten-favorieten";
 const DATUM_SLEUTEL = "recepten-datums";
 const OPM_SLEUTEL = "recepten-opmerkingen";
+const SEED_SLEUTEL = "recepten-gemaakt-op-seed";
 const MAANDEN = ["januari", "februari", "maart", "april", "mei", "juni",
   "juli", "augustus", "september", "oktober", "november", "december"];
 
@@ -87,6 +88,30 @@ function datumsVan(slug) {
 function laatsteDatum(slug) {
   const lijst = datumsVan(slug);
   return lijst.length ? lijst[0] : null;
+}
+// Datums die in recepten.json staan als "gemaakt_op" (omgezette oude
+// Wix-datumopmerkingen) één keer overnemen in de eigen datums, zodat ze
+// meetellen als eigen datums (kaart, sortering, back-up, verwijderbaar).
+// De vlag onthoudt wat al overgenomen is: een verwijderde datum komt
+// bij herladen niet terug, en bestaande eigen datums blijven staan.
+function zaaiGemaaktOp() {
+  const gedaan = new Set(laadJson(SEED_SLEUTEL, []));
+  let gewijzigd = false;
+  recepten.forEach((r) => {
+    (r.gemaakt_op || []).forEach((iso) => {
+      const sleutel = r.slug + "|" + iso;
+      if (!geldigeDatum(iso) || gedaan.has(sleutel)) return;
+      gedaan.add(sleutel);
+      gewijzigd = true;
+      if (!(datums[r.slug] || []).includes(iso)) {
+        datums[r.slug] = [...(datums[r.slug] || []), iso];
+      }
+    });
+  });
+  if (gewijzigd) {
+    bewaarDatums();
+    localStorage.setItem(SEED_SLEUTEL, JSON.stringify([...gedaan]));
+  }
 }
 
 /* ---------- Iconen (inline SVG) ---------- */
@@ -605,6 +630,7 @@ async function start() {
     const antwoord = await fetch("recepten.json", { cache: "no-cache" });
     if (!antwoord.ok) throw new Error(antwoord.status);
     recepten = await antwoord.json();
+    zaaiGemaaktOp();
   } catch (e) {
     app.innerHTML = `<h1>Recepten</h1><p class="leeg">De recepten konden niet geladen worden.<br>Controleer je verbinding en <a href="">probeer opnieuw</a>.</p>`;
     return;
