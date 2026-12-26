@@ -1,13 +1,25 @@
 "use strict";
-const APP_VERSIE = "1.0";
+const APP_VERSIE = "1.1";
 const CATEGORIEEN = ["Varken", "Gevogelte", "Vis", "Divers", "Rund & kalf"];
 const NIVEAUS = ["Beginner", "Intermediate", "Expert"];
 const FAV_SLEUTEL = "recepten-favorieten";
+const DATUM_SLEUTEL = "recepten-datums";
+const OPM_SLEUTEL = "recepten-opmerkingen";
+const MAANDEN = ["januari", "februari", "maart", "april", "mei", "juni",
+  "juli", "augustus", "september", "oktober", "november", "december"];
+
+function laadJson(sleutel, standaard) {
+  try {
+    const waarde = JSON.parse(localStorage.getItem(sleutel) || "null");
+    return waarde && typeof waarde === "object" ? waarde : standaard;
+  } catch (e) { return standaard; }
+}
 
 let recepten = [];
-let favorieten = new Set(JSON.parse(localStorage.getItem(FAV_SLEUTEL) || "[]"));
+let favorieten = new Set(laadJson(FAV_SLEUTEL, []));
+let datums = laadJson(DATUM_SLEUTEL, {});       // slug -> ["2026-12-26", ...]
+let eigenOpmerkingen = laadJson(OPM_SLEUTEL, {}); // slug -> [{tekst, datum}]
 let filter = { zoek: "", categorie: "Alles", niveau: "Alle niveaus", alleenFav: false, sorteer: "alfabetisch" };
-let afgevinkt = {}; // slug -> Set van ingrediënt-indexen (alleen deze sessie)
 let wakeLock = null;
 let wakeLockAan = false;
 
@@ -45,6 +57,37 @@ function toast(tekst) {
 function bewaarFavorieten() {
   localStorage.setItem(FAV_SLEUTEL, JSON.stringify([...favorieten]));
 }
+function bewaarDatums() {
+  localStorage.setItem(DATUM_SLEUTEL, JSON.stringify(datums));
+}
+function bewaarOpmerkingen() {
+  localStorage.setItem(OPM_SLEUTEL, JSON.stringify(eigenOpmerkingen));
+}
+
+/* ---------- Datums ---------- */
+function vandaagIso() {
+  const nu = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${nu.getFullYear()}-${p(nu.getMonth() + 1)}-${p(nu.getDate())}`;
+}
+function geldigeDatum(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || "")) return false;
+  const [j, m, d] = iso.split("-").map(Number);
+  const datum = new Date(j, m - 1, d);
+  return datum.getFullYear() === j && datum.getMonth() === m - 1 && datum.getDate() === d;
+}
+function datumNl(iso) {
+  if (!geldigeDatum(iso)) return iso || "";
+  const [j, m, d] = iso.split("-").map(Number);
+  return `${d} ${MAANDEN[m - 1]} ${j}`;
+}
+function datumsVan(slug) {
+  return [...(datums[slug] || [])].sort().reverse(); // nieuwste eerst
+}
+function laatsteDatum(slug) {
+  const lijst = datumsVan(slug);
+  return lijst.length ? lijst[0] : null;
+}
 
 /* ---------- Iconen (inline SVG) ---------- */
 const ICO = {
@@ -57,7 +100,6 @@ const ICO = {
   print: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M7 8V3h10v5"/><rect x="3" y="8" width="18" height="8" rx="2"/><path d="M7 13h10v8H7z"/></svg>',
   scherm: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
   terug: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5-7 7 7 7"/></svg>',
-  vink: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 12.5 5 5 10-11"/></svg>',
   cloche: '<svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 17a8 8 0 0 1 16 0"/><path d="M2.5 20.5h19"/><circle cx="12" cy="6.5" r="1.4"/></svg>'
 };
 
@@ -85,6 +127,14 @@ function gefilterd() {
   });
   if (filter.sorteer === "kooktijd") {
     lijst.sort((a, b) => (kookMinuten(a.kooktijd) ?? 1e9) - (kookMinuten(b.kooktijd) ?? 1e9) || a.titel.localeCompare(b.titel, "nl"));
+  } else if (filter.sorteer === "laatst-gemaakt") {
+    lijst.sort((a, b) => {
+      const da = laatsteDatum(a.slug), db = laatsteDatum(b.slug);
+      if (da && db) return db.localeCompare(da) || a.titel.localeCompare(b.titel, "nl");
+      if (da) return -1;
+      if (db) return 1;
+      return a.titel.localeCompare(b.titel, "nl");
+    });
   } else {
     lijst.sort((a, b) => a.titel.localeCompare(b.titel, "nl"));
   }
@@ -106,6 +156,7 @@ function kaartHtml(r) {
     <div class="kaart-body">
       ${r.niveau ? `<span class="niveau-badge ${esc(normaal(r.niveau))}">${esc(r.niveau)}</span>` : ""}
       <span class="kaart-titel">${esc(r.titel)}</span>
+      ${laatsteDatum(r.slug) ? `<span class="laatst-gemaakt">Laatst gemaakt: ${esc(datumNl(laatsteDatum(r.slug)))}</span>` : ""}
       <span class="kaart-meta">${meta}</span>
     </div>
   </a>`;
@@ -141,6 +192,7 @@ function toonStart() {
       <select id="sorteer">
         <option value="alfabetisch"${filter.sorteer === "alfabetisch" ? " selected" : ""}>Alfabetisch</option>
         <option value="kooktijd"${filter.sorteer === "kooktijd" ? " selected" : ""}>Kooktijd (kort eerst)</option>
+        <option value="laatst-gemaakt"${filter.sorteer === "laatst-gemaakt" ? " selected" : ""}>Laatst gemaakt</option>
       </select>
     </div>
     <p class="resultaat-aantal">${lijst.length} ${lijst.length === 1 ? "recept" : "recepten"}</p>
@@ -197,12 +249,9 @@ function toonDetail(slug) {
     return;
   }
   const fav = favorieten.has(r.slug);
-  const gedaan = afgevinkt[r.slug] || new Set();
-  const ingredientenHtml = r.ingredienten.map((ing, i) => {
+  const ingredientenHtml = r.ingredienten.map((ing) => {
     if (typeof ing !== "string") return `<li class="kop">${esc(ing.kop)}</li>`;
-    const af = gedaan.has(i);
-    return `<li><button type="button" class="ing${af ? " afgevinkt" : ""}" data-ing="${i}" aria-pressed="${af}">
-      <span class="vink">${af ? ICO.vink : ""}</span><span class="ing-tekst">${esc(ing)}</span></button></li>`;
+    return `<li class="ing">${esc(ing)}</li>`;
   }).join("");
   // Bereiding: genummerde stappen; regels die als subkop/extra herkenbaar zijn
   // (korte regel eindigend op ':' of vetgedrukte kop in de bron) blijven ongenummerd.
@@ -235,14 +284,16 @@ function toonDetail(slug) {
     <div class="detail-kolommen">
       <section>
         <h2>Ingrediënten</h2>
-        <p class="hint">Tik een ingrediënt aan om het af te vinken.</p>
         <ul class="ingredienten">${ingredientenHtml}</ul>
-        ${gedaan.size ? `<button type="button" class="reset-btn" id="reset-ing">Afvinken resetten</button>` : ""}
       </section>
       <section class="bereiding-kolom">
         <h2>Bereiding</h2>
         <ol class="bereiding">${bereidingHtml}</ol>
       </section>
+    </div>
+    <div class="detail-extra">
+      <section class="paneel" id="datums-sectie"></section>
+      <section class="paneel" id="opmerkingen-sectie"></section>
     </div>
   </div>`;
 
@@ -250,15 +301,123 @@ function toonDetail(slug) {
   document.getElementById("deel").addEventListener("click", () => deelRecept(r));
   document.getElementById("print").addEventListener("click", () => window.print());
   document.getElementById("wakker").addEventListener("click", wisselWakeLock);
-  app.querySelectorAll("[data-ing]").forEach((el) =>
+  toonDatums(r);
+  toonOpmerkingen(r);
+}
+
+/* ---------- Gemaakt op (datums) ---------- */
+function toonDatums(r) {
+  const sectie = document.getElementById("datums-sectie");
+  if (!sectie) return;
+  const lijst = datumsVan(r.slug);
+  sectie.innerHTML = `
+    <h2>Gemaakt op</h2>
+    ${lijst.length
+      ? `<ul class="datum-lijst">${lijst.map((d) => `
+          <li><span>${esc(datumNl(d))}</span>
+          <button type="button" class="verwijder-btn" data-verwijder-datum="${esc(d)}"
+            aria-label="Verwijder datum ${esc(datumNl(d))}">Verwijder</button></li>`).join("")}
+        </ul>`
+      : `<p class="paneel-leeg">Nog geen datums genoteerd voor dit recept.</p>`}
+    <div class="invoer-rij">
+      <input type="date" id="datum-invoer" value="${vandaagIso()}" aria-label="Datum waarop je dit recept maakte">
+      <button type="button" class="toevoeg-btn" id="datum-toevoegen">Toevoegen</button>
+    </div>
+    <button type="button" class="vandaag-btn" id="datum-vandaag">Vandaag gemaakt</button>
+    <p class="foutmelding" id="datum-fout" hidden></p>`;
+
+  const fout = document.getElementById("datum-fout");
+  const toonFout = (tekst) => {
+    fout.textContent = tekst;
+    fout.hidden = false;
+    fout.scrollIntoView({ block: "nearest" });
+  };
+  const voegToe = (iso) => {
+    if (!geldigeDatum(iso)) { toonFout("Kies eerst een geldige datum."); return; }
+    if ((datums[r.slug] || []).includes(iso)) {
+      toonFout(`${datumNl(iso)} staat er al bij.`);
+      return;
+    }
+    datums[r.slug] = [...(datums[r.slug] || []), iso];
+    bewaarDatums();
+    toonDatums(r);
+    toast(`Genoteerd: gemaakt op ${datumNl(iso)}`);
+  };
+  document.getElementById("datum-toevoegen").addEventListener("click", () =>
+    voegToe(document.getElementById("datum-invoer").value));
+  document.getElementById("datum-vandaag").addEventListener("click", () => voegToe(vandaagIso()));
+  sectie.querySelectorAll("[data-verwijder-datum]").forEach((el) =>
     el.addEventListener("click", () => {
-      const i = Number(el.dataset.ing);
-      if (!afgevinkt[r.slug]) afgevinkt[r.slug] = new Set();
-      if (afgevinkt[r.slug].has(i)) afgevinkt[r.slug].delete(i); else afgevinkt[r.slug].add(i);
-      toonDetail(r.slug);
+      const iso = el.dataset.verwijderDatum;
+      datums[r.slug] = (datums[r.slug] || []).filter((d) => d !== iso);
+      if (!datums[r.slug].length) delete datums[r.slug];
+      bewaarDatums();
+      toonDatums(r);
+      toast(`Datum ${datumNl(iso)} verwijderd`);
     }));
-  const reset = document.getElementById("reset-ing");
-  if (reset) reset.addEventListener("click", () => { afgevinkt[r.slug] = new Set(); toonDetail(r.slug); });
+}
+
+/* ---------- Opmerkingen (Wix + eigen) ---------- */
+function toonOpmerkingen(r) {
+  const sectie = document.getElementById("opmerkingen-sectie");
+  if (!sectie) return;
+  const wix = (r.opmerkingen || []).map((o) => ({ ...o, bron: "wix" }));
+  const eigen = (eigenOpmerkingen[r.slug] || []).map((o, i) => ({ ...o, bron: "eigen", index: i }));
+  // Eén chronologische lijst, oudste eerst; opmerkingen zonder datum
+  // (oude Wix-notities) komen vooraan, in hun oorspronkelijke volgorde.
+  const alles = [...wix, ...eigen].sort((a, b) => {
+    if (!a.datum && !b.datum) return 0;
+    if (!a.datum) return -1;
+    if (!b.datum) return 1;
+    return a.datum.localeCompare(b.datum);
+  });
+  sectie.innerHTML = `
+    <h2>Opmerkingen</h2>
+    ${alles.length
+      ? `<ul class="opm-lijst">${alles.map((o) => `
+          <li>
+            <div class="opm-kop">
+              <span class="opm-label ${o.bron}">${o.bron === "wix" ? "Wix" : "Eigen"}</span>
+              ${o.datum ? `<span class="opm-datum">${esc(datumNl(o.datum))}</span>` : ""}
+              ${o.auteur ? `<span class="opm-auteur">${esc(o.auteur)}</span>` : ""}
+              ${o.bron === "eigen"
+                ? `<button type="button" class="verwijder-btn" data-verwijder-opm="${o.index}"
+                     aria-label="Verwijder deze opmerking">Verwijder</button>` : ""}
+            </div>
+            <p class="opm-tekst">${esc(o.tekst)}</p>
+          </li>`).join("")}
+        </ul>`
+      : `<p class="paneel-leeg">Nog geen opmerkingen bij dit recept.</p>`}
+    <div class="invoer-rij opm-invoer-rij">
+      <textarea id="opm-invoer" rows="2" placeholder="Bv. volgende keer minder zout…"
+        aria-label="Nieuwe opmerking"></textarea>
+      <button type="button" class="toevoeg-btn" id="opm-toevoegen">Opmerking toevoegen</button>
+    </div>
+    <p class="foutmelding" id="opm-fout" hidden></p>`;
+
+  const fout = document.getElementById("opm-fout");
+  document.getElementById("opm-toevoegen").addEventListener("click", () => {
+    const tekst = document.getElementById("opm-invoer").value.trim();
+    if (!tekst) {
+      fout.textContent = "Schrijf eerst een opmerking.";
+      fout.hidden = false;
+      fout.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    eigenOpmerkingen[r.slug] = [...(eigenOpmerkingen[r.slug] || []), { tekst, datum: vandaagIso() }];
+    bewaarOpmerkingen();
+    toonOpmerkingen(r);
+    toast("Opmerking toegevoegd");
+  });
+  sectie.querySelectorAll("[data-verwijder-opm]").forEach((el) =>
+    el.addEventListener("click", () => {
+      const i = Number(el.dataset.verwijderOpm);
+      eigenOpmerkingen[r.slug].splice(i, 1);
+      if (!eigenOpmerkingen[r.slug].length) delete eigenOpmerkingen[r.slug];
+      bewaarOpmerkingen();
+      toonOpmerkingen(r);
+      toast("Opmerking verwijderd");
+    }));
 }
 
 async function deelRecept(r) {
@@ -338,6 +497,106 @@ document.getElementById("versie").textContent = "Recepten v" + APP_VERSIE;
 document.getElementById("update-btn").addEventListener("click", () => location.reload());
 document.getElementById("update-close").addEventListener("click", () => {
   document.getElementById("update-banner").hidden = true;
+});
+
+/* ---------- Back-up: export / import van eigen ingaves ---------- */
+function backupMelding(tekst, isFout = false) {
+  const el = document.getElementById("backup-melding");
+  el.textContent = tekst;
+  el.classList.toggle("fout", isFout);
+  el.hidden = false;
+  el.scrollIntoView({ block: "nearest" });
+}
+function exporteerBackup() {
+  const inhoud = {
+    app: "recepten",
+    backupVersie: 1,
+    geexporteerd: new Date().toISOString(),
+    favorieten: [...favorieten],
+    datums,
+    opmerkingen: eigenOpmerkingen
+  };
+  const blob = new Blob([JSON.stringify(inhoud, null, 1)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `recepten-backup-${vandaagIso()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const nDatums = Object.values(datums).reduce((n, l) => n + l.length, 0);
+  const nOpm = Object.values(eigenOpmerkingen).reduce((n, l) => n + l.length, 0);
+  backupMelding(`Back-up gedownload: ${favorieten.size} favorieten, ${nDatums} datums, ${nOpm} opmerkingen.`);
+  toast("Back-up gedownload");
+}
+function valideerBackup(data) {
+  if (!data || typeof data !== "object" || data.app !== "recepten") return null;
+  const fav = Array.isArray(data.favorieten) ? data.favorieten.filter((s) => typeof s === "string") : [];
+  const dat = {};
+  if (data.datums && typeof data.datums === "object") {
+    for (const [slug, lijst] of Object.entries(data.datums)) {
+      if (Array.isArray(lijst)) {
+        const geldig = [...new Set(lijst.filter(geldigeDatum))];
+        if (geldig.length) dat[slug] = geldig;
+      }
+    }
+  }
+  const opm = {};
+  if (data.opmerkingen && typeof data.opmerkingen === "object") {
+    for (const [slug, lijst] of Object.entries(data.opmerkingen)) {
+      if (Array.isArray(lijst)) {
+        const geldig = lijst
+          .filter((o) => o && typeof o.tekst === "string" && o.tekst.trim())
+          .map((o) => ({ tekst: o.tekst.trim(), datum: geldigeDatum(o.datum) ? o.datum : vandaagIso() }));
+        if (geldig.length) opm[slug] = geldig;
+      }
+    }
+  }
+  return { favorieten: fav, datums: dat, opmerkingen: opm };
+}
+async function importeerBackup(bestand) {
+  let data;
+  try {
+    data = valideerBackup(JSON.parse(await bestand.text()));
+  } catch (e) { data = null; }
+  if (!data) {
+    backupMelding("Dit bestand is geen geldige Recepten-back-up. Er is niets gewijzigd.", true);
+    return;
+  }
+  const nDatums = Object.values(data.datums).reduce((n, l) => n + l.length, 0);
+  const nOpm = Object.values(data.opmerkingen).reduce((n, l) => n + l.length, 0);
+  const akkoord = confirm(
+    `Back-up importeren?\n\n${data.favorieten.length} favorieten, ${nDatums} datums en ${nOpm} opmerkingen.\n` +
+    "Ze worden samengevoegd met wat er al op dit toestel staat; er wordt niets verwijderd.");
+  if (!akkoord) { backupMelding("Import geannuleerd, niets gewijzigd."); return; }
+
+  let nieuwFav = 0, nieuwDatums = 0, nieuwOpm = 0;
+  data.favorieten.forEach((slug) => { if (!favorieten.has(slug)) { favorieten.add(slug); nieuwFav++; } });
+  for (const [slug, lijst] of Object.entries(data.datums)) {
+    const bestaand = new Set(datums[slug] || []);
+    lijst.forEach((d) => { if (!bestaand.has(d)) { bestaand.add(d); nieuwDatums++; } });
+    datums[slug] = [...bestaand];
+  }
+  for (const [slug, lijst] of Object.entries(data.opmerkingen)) {
+    const bestaand = eigenOpmerkingen[slug] || [];
+    lijst.forEach((o) => {
+      if (!bestaand.some((b) => b.tekst === o.tekst && b.datum === o.datum)) {
+        bestaand.push(o); nieuwOpm++;
+      }
+    });
+    eigenOpmerkingen[slug] = bestaand;
+  }
+  bewaarFavorieten(); bewaarDatums(); bewaarOpmerkingen();
+  backupMelding(`Import klaar: ${nieuwFav} nieuwe favorieten, ${nieuwDatums} nieuwe datums, ${nieuwOpm} nieuwe opmerkingen toegevoegd.`);
+  toast("Back-up geïmporteerd");
+  route(false);
+}
+document.getElementById("backup-export").addEventListener("click", exporteerBackup);
+document.getElementById("backup-import").addEventListener("click", () =>
+  document.getElementById("backup-bestand").click());
+document.getElementById("backup-bestand").addEventListener("change", (e) => {
+  if (e.target.files[0]) importeerBackup(e.target.files[0]);
+  e.target.value = "";
 });
 
 /* ---------- Start ---------- */
