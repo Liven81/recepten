@@ -1,11 +1,19 @@
 "use strict";
-const APP_VERSIE = "1.2";
+const APP_VERSIE = "1.3";
 const CATEGORIEEN = ["Varken", "Gevogelte", "Vis", "Divers", "Rund & kalf"];
 const NIVEAUS = ["Beginner", "Intermediate", "Expert"];
 const FAV_SLEUTEL = "recepten-favorieten";
 const DATUM_SLEUTEL = "recepten-datums";
 const OPM_SLEUTEL = "recepten-opmerkingen";
 const SEED_SLEUTEL = "recepten-gemaakt-op-seed";
+const WACHTRIJ_SLEUTEL = "recepten-sync-wachtrij";
+const SYNC_ACTIEF_SLEUTEL = "recepten-sync-actief";
+const EERSTE_SYNC_SLEUTEL = "recepten-eerste-sync-gedaan";
+// Zelfde Supabase-project als vocabulaire en HoReCaLog. De publishable
+// (anon) key is publiek; toegang wordt afgeschermd door RLS-policies
+// die alleen Lieven en Romina toelaten (zie supabase-recepten.sql).
+const SUPABASE_URL = "https://ckxgvhslgofmyylrztpp.supabase.co";
+const SUPABASE_KEY = "sb_publishable_gAdpyJCQJK3Zad65WCEhwg_Glq5Xs8T";
 const MAANDEN = ["januari", "februari", "maart", "april", "mei", "juni",
   "juli", "augustus", "september", "oktober", "november", "december"];
 
@@ -260,8 +268,15 @@ function koppelFavKnoppen() {
     }));
 }
 function wisselFavoriet(slug) {
-  if (favorieten.has(slug)) { favorieten.delete(slug); toast("Verwijderd uit favorieten"); }
-  else { favorieten.add(slug); toast("Toegevoegd aan favorieten"); }
+  if (favorieten.has(slug)) {
+    favorieten.delete(slug);
+    toast("Verwijderd uit favorieten");
+    syncMutatie({ actie: "fav-verwijderen", slug });
+  } else {
+    favorieten.add(slug);
+    toast("Toegevoegd aan favorieten");
+    syncMutatie({ actie: "fav-toevoegen", slug });
+  }
   bewaarFavorieten();
   route(false);
 }
@@ -365,6 +380,7 @@ function toonDatums(r) {
     }
     datums[r.slug] = [...(datums[r.slug] || []), iso];
     bewaarDatums();
+    syncMutatie({ actie: "datum-toevoegen", slug: r.slug, datum: iso });
     toonDatums(r);
     toast(`Genoteerd: gemaakt op ${datumNl(iso)}`);
   };
@@ -377,6 +393,7 @@ function toonDatums(r) {
       datums[r.slug] = (datums[r.slug] || []).filter((d) => d !== iso);
       if (!datums[r.slug].length) delete datums[r.slug];
       bewaarDatums();
+      syncMutatie({ actie: "datum-verwijderen", slug: r.slug, datum: iso });
       toonDatums(r);
       toast(`Datum ${datumNl(iso)} verwijderd`);
     }));
@@ -429,17 +446,21 @@ function toonOpmerkingen(r) {
       fout.scrollIntoView({ block: "nearest" });
       return;
     }
-    eigenOpmerkingen[r.slug] = [...(eigenOpmerkingen[r.slug] || []), { tekst, datum: vandaagIso() }];
+    const nieuw = { id: nieuweId(), tekst, datum: vandaagIso() };
+    eigenOpmerkingen[r.slug] = [...(eigenOpmerkingen[r.slug] || []), nieuw];
     bewaarOpmerkingen();
+    syncMutatie({ actie: "opm-toevoegen", slug: r.slug, id: nieuw.id, tekst: nieuw.tekst, datum: nieuw.datum });
     toonOpmerkingen(r);
     toast("Opmerking toegevoegd");
   });
   sectie.querySelectorAll("[data-verwijder-opm]").forEach((el) =>
     el.addEventListener("click", () => {
       const i = Number(el.dataset.verwijderOpm);
+      const weg = eigenOpmerkingen[r.slug][i];
       eigenOpmerkingen[r.slug].splice(i, 1);
       if (!eigenOpmerkingen[r.slug].length) delete eigenOpmerkingen[r.slug];
       bewaarOpmerkingen();
+      if (weg) syncMutatie({ actie: "opm-verwijderen", slug: r.slug, id: weg.id || null, tekst: weg.tekst, datum: weg.datum });
       toonOpmerkingen(r);
       toast("Opmerking verwijderd");
     }));
@@ -481,6 +502,7 @@ function stopWakeLock() {
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState === "visible") {
     controleerVersie();
+    if (syncGebruiker) syncNu();
     if (wakeLockAan && !wakeLock && "wakeLock" in navigator) {
       try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) { wakeLockAan = false; }
     }
@@ -596,17 +618,29 @@ async function importeerBackup(bestand) {
   if (!akkoord) { backupMelding("Import geannuleerd, niets gewijzigd."); return; }
 
   let nieuwFav = 0, nieuwDatums = 0, nieuwOpm = 0;
-  data.favorieten.forEach((slug) => { if (!favorieten.has(slug)) { favorieten.add(slug); nieuwFav++; } });
+  data.favorieten.forEach((slug) => {
+    if (!favorieten.has(slug)) {
+      favorieten.add(slug); nieuwFav++;
+      syncMutatie({ actie: "fav-toevoegen", slug });
+    }
+  });
   for (const [slug, lijst] of Object.entries(data.datums)) {
     const bestaand = new Set(datums[slug] || []);
-    lijst.forEach((d) => { if (!bestaand.has(d)) { bestaand.add(d); nieuwDatums++; } });
+    lijst.forEach((d) => {
+      if (!bestaand.has(d)) {
+        bestaand.add(d); nieuwDatums++;
+        syncMutatie({ actie: "datum-toevoegen", slug, datum: d });
+      }
+    });
     datums[slug] = [...bestaand];
   }
   for (const [slug, lijst] of Object.entries(data.opmerkingen)) {
     const bestaand = eigenOpmerkingen[slug] || [];
     lijst.forEach((o) => {
       if (!bestaand.some((b) => b.tekst === o.tekst && b.datum === o.datum)) {
-        bestaand.push(o); nieuwOpm++;
+        const nieuw = { id: nieuweId(), tekst: o.tekst, datum: o.datum };
+        bestaand.push(nieuw); nieuwOpm++;
+        syncMutatie({ actie: "opm-toevoegen", slug, id: nieuw.id, tekst: nieuw.tekst, datum: nieuw.datum });
       }
     });
     eigenOpmerkingen[slug] = bestaand;
@@ -624,6 +658,386 @@ document.getElementById("backup-bestand").addEventListener("change", (e) => {
   e.target.value = "";
 });
 
+/* ---------- Cloudsync (Supabase) ----------
+   Datums, eigen opmerkingen en favorieten syncen automatisch over
+   alle toestellen zodra je ingelogd bent (zelfde account als
+   HoReCaLog). Zonder login werkt alles lokaal zoals voorheen.
+
+   Werking:
+   - Elke wijziging gaat in een wachtrij (localStorage) en wordt
+     meteen naar de cloud gestuurd; offline blijft ze in de
+     wachtrij staan en gaat ze mee zodra er weer verbinding is.
+     Verwijderingen staan ook in de wachtrij, dus die propageren
+     echt naar andere toestellen.
+   - Bij de eerste sync op een toestel wordt lokaal en cloud
+     samengevoegd (union): niets van wat al ingegeven was gaat
+     verloren, dubbels worden vermeden.
+   - Daarna is de cloud de bron van waarheid: ophalen vervangt
+     de lokale kopie (na het leegmaken van de wachtrij, dus
+     eigen wijzigingen zitten dan al in de cloud).
+   - De 4 geseede gemaakt-op-datums (oude Wix-datumopmerkingen)
+     herrijzen niet: heeft de cloud bij de eerste sync al datums,
+     dan worden de auto-geseede datums lokaal weggehaald in plaats
+     van geüpload, en een geseede datum die op dit toestel al
+     verwijderd was, wordt ook in de cloud verwijderd.
+   - Wix-opmerkingen in recepten.json syncen niet; alleen eigen
+     opmerkingen, datums en favorieten. */
+let syncClient = null;
+let syncGebruiker = null;
+let syncBezig = false;
+let syncOpnieuw = false;
+let laatsteSync = 0;
+
+function nieuweId() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+function laadWachtrij() {
+  const w = laadJson(WACHTRIJ_SLEUTEL, []);
+  return Array.isArray(w) ? w : [];
+}
+function bewaarWachtrij(w) {
+  localStorage.setItem(WACHTRIJ_SLEUTEL, JSON.stringify(w));
+}
+function syncIsActief() {
+  return !!syncGebruiker || localStorage.getItem(SYNC_ACTIEF_SLEUTEL) === "1";
+}
+// Registreer een wijziging voor de cloud. Voor de allereerste login
+// op dit toestel is dat niet nodig: de eerste merge uploadt dan
+// alles wat lokaal staat.
+function syncMutatie(op) {
+  if (!syncIsActief()) return;
+  const w = laadWachtrij();
+  w.push(op);
+  bewaarWachtrij(w);
+  if (syncGebruiker) syncNu(true);
+}
+function maakSyncClient() {
+  if (syncClient) return syncClient;
+  if (!window.supabase || !window.supabase.createClient) return null;
+  syncClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  return syncClient;
+}
+function syncStatus(tekst, soort) {
+  const el = document.getElementById("sync-status");
+  if (!el) return;
+  el.textContent = tekst;
+  el.classList.toggle("fout", soort === "fout");
+  el.hidden = false;
+}
+function syncUiBijwerken() {
+  const form = document.getElementById("sync-login");
+  const uit = document.getElementById("sync-ingelogd");
+  if (!form || !uit) return;
+  form.hidden = !!syncGebruiker;
+  uit.hidden = !syncGebruiker;
+  if (syncGebruiker) {
+    document.getElementById("sync-email-ingelogd").textContent = syncGebruiker.email || "";
+  }
+}
+function tabellenOntbreken(error) {
+  const m = String((error && error.message) || error || "").toLowerCase();
+  return (error && (error.code === "42P01" || error.code === "PGRST205")) ||
+    m.includes("does not exist") || m.includes("could not find the table") ||
+    m.includes("schema cache");
+}
+
+async function voerOpUit(client, op) {
+  const door = syncGebruiker ? syncGebruiker.id : null;
+  let r = null;
+  if (op.actie === "datum-toevoegen") {
+    r = await client.from("recepten_datums")
+      .upsert({ slug: op.slug, datum: op.datum, aangemaakt_door: door },
+        { onConflict: "slug,datum", ignoreDuplicates: true });
+  } else if (op.actie === "datum-verwijderen") {
+    r = await client.from("recepten_datums").delete()
+      .eq("slug", op.slug).eq("datum", op.datum);
+  } else if (op.actie === "opm-toevoegen") {
+    r = await client.from("recepten_opmerkingen")
+      .upsert({ id: op.id, slug: op.slug, tekst: op.tekst, datum: op.datum, aangemaakt_door: door },
+        { onConflict: "id", ignoreDuplicates: true });
+  } else if (op.actie === "opm-verwijderen") {
+    r = op.id
+      ? await client.from("recepten_opmerkingen").delete().eq("id", op.id)
+      : await client.from("recepten_opmerkingen").delete()
+          .eq("slug", op.slug).eq("tekst", op.tekst).eq("datum", op.datum);
+  } else if (op.actie === "fav-toevoegen") {
+    r = await client.from("recepten_favorieten")
+      .upsert({ slug: op.slug, aangemaakt_door: door },
+        { onConflict: "slug", ignoreDuplicates: true });
+  } else if (op.actie === "fav-verwijderen") {
+    r = await client.from("recepten_favorieten").delete().eq("slug", op.slug);
+  }
+  if (r && r.error) throw r.error;
+}
+
+// Eerste sync op dit toestel: lokaal + cloud samenvoegen (union),
+// zodat niets verloren gaat. Geeft de samengevoegde cloudstand terug.
+async function eersteMerge(client, cloudDatums, cloudOpm, cloudFav) {
+  const door = syncGebruiker.id;
+  const seedParen = [];
+  recepten.forEach((r) => (r.gemaakt_op || []).forEach((iso) =>
+    seedParen.push({ slug: r.slug, datum: iso })));
+
+  if (cloudDatums.length) {
+    // Cloud heeft al datums: niet opnieuw zaaien. Auto-geseede datums
+    // lokaal weghalen (niet uploaden), en een geseede datum die hier
+    // al verwijderd was ook in de cloud verwijderen.
+    const gedaan = new Set(laadJson(SEED_SLEUTEL, []));
+    for (const p of seedParen) {
+      const sleutel = p.slug + "|" + p.datum;
+      const lokaalAanwezig = (datums[p.slug] || []).includes(p.datum);
+      if (gedaan.has(sleutel) && !lokaalAanwezig) {
+        const r = await client.from("recepten_datums").delete()
+          .eq("slug", p.slug).eq("datum", p.datum);
+        if (r.error) throw r.error;
+        cloudDatums = cloudDatums.filter((d) => !(d.slug === p.slug && d.datum === p.datum));
+      }
+      if (datums[p.slug]) {
+        datums[p.slug] = datums[p.slug].filter((d) => d !== p.datum);
+        if (!datums[p.slug].length) delete datums[p.slug];
+      }
+      gedaan.add(sleutel);
+    }
+    localStorage.setItem(SEED_SLEUTEL, JSON.stringify([...gedaan]));
+    bewaarDatums();
+  } else {
+    zaaiGemaaktOp(); // cloud leeg: zaaien en mee uploaden
+  }
+
+  const cloudDatumSet = new Set(cloudDatums.map((d) => d.slug + "|" + d.datum));
+  const nieuweDatums = [];
+  for (const [slug, lijst] of Object.entries(datums)) {
+    for (const datum of lijst) {
+      if (!cloudDatumSet.has(slug + "|" + datum)) {
+        nieuweDatums.push({ slug, datum, aangemaakt_door: door });
+      }
+    }
+  }
+  if (nieuweDatums.length) {
+    const r = await client.from("recepten_datums")
+      .upsert(nieuweDatums, { onConflict: "slug,datum", ignoreDuplicates: true });
+    if (r.error) throw r.error;
+    cloudDatums = [...cloudDatums, ...nieuweDatums];
+  }
+
+  const cloudOpmIds = new Set(cloudOpm.map((o) => o.id));
+  const cloudOpmSleutels = new Map(cloudOpm.map((o) =>
+    [o.slug + "|" + o.tekst + "|" + (o.datum || ""), o]));
+  const nieuweOpm = [];
+  for (const [slug, lijst] of Object.entries(eigenOpmerkingen)) {
+    for (const o of lijst) {
+      if (o.id && cloudOpmIds.has(o.id)) continue;
+      const match = cloudOpmSleutels.get(slug + "|" + o.tekst + "|" + (o.datum || ""));
+      if (match) { o.id = match.id; continue; }
+      if (!o.id) o.id = nieuweId();
+      nieuweOpm.push({ id: o.id, slug, tekst: o.tekst, datum: o.datum, aangemaakt_door: door });
+    }
+  }
+  if (nieuweOpm.length) {
+    const r = await client.from("recepten_opmerkingen")
+      .upsert(nieuweOpm, { onConflict: "id", ignoreDuplicates: true });
+    if (r.error) throw r.error;
+    cloudOpm = [...cloudOpm, ...nieuweOpm];
+  }
+  bewaarOpmerkingen();
+
+  const cloudFavSet = new Set(cloudFav.map((f) => f.slug));
+  const nieuweFav = [...favorieten].filter((s) => !cloudFavSet.has(s))
+    .map((slug) => ({ slug, aangemaakt_door: door }));
+  if (nieuweFav.length) {
+    const r = await client.from("recepten_favorieten")
+      .upsert(nieuweFav, { onConflict: "slug", ignoreDuplicates: true });
+    if (r.error) throw r.error;
+    cloudFav = [...cloudFav, ...nieuweFav];
+  }
+
+  localStorage.setItem(EERSTE_SYNC_SLEUTEL, "1");
+  return { cloudDatums, cloudOpm, cloudFav };
+}
+
+function pasCloudToe(cloudDatums, cloudOpm, cloudFav) {
+  const nieuweDatums = {};
+  cloudDatums.forEach((d) => {
+    (nieuweDatums[d.slug] = nieuweDatums[d.slug] || []).push(d.datum);
+  });
+  const nieuweOpm = {};
+  [...cloudOpm]
+    .sort((a, b) => String(a.datum || "").localeCompare(String(b.datum || "")))
+    .forEach((o) => {
+      (nieuweOpm[o.slug] = nieuweOpm[o.slug] || [])
+        .push({ id: o.id, tekst: o.tekst, datum: o.datum });
+    });
+  const nieuweFav = new Set(cloudFav.map((f) => f.slug));
+  const veranderd =
+    JSON.stringify(datums) !== JSON.stringify(nieuweDatums) ||
+    JSON.stringify(eigenOpmerkingen) !== JSON.stringify(nieuweOpm) ||
+    JSON.stringify([...favorieten].sort()) !== JSON.stringify([...nieuweFav].sort());
+  datums = nieuweDatums;
+  eigenOpmerkingen = nieuweOpm;
+  favorieten = nieuweFav;
+  bewaarDatums(); bewaarOpmerkingen(); bewaarFavorieten();
+  return veranderd;
+}
+
+async function syncNu(forceer = false) {
+  if (!syncGebruiker) return;
+  if (syncBezig) { syncOpnieuw = true; return; }
+  if (!forceer && Date.now() - laatsteSync < 3000) return;
+  const client = maakSyncClient();
+  if (!client) {
+    syncStatus("Sync niet beschikbaar: Supabase kon niet geladen worden. Je data staat veilig op dit toestel.", "fout");
+    return;
+  }
+  syncBezig = true;
+  syncStatus("Syncen…");
+  let gelukt = false;
+  try {
+    // 1. Wachtrij leegmaken (eigen wijzigingen, incl. verwijderingen).
+    while (true) {
+      const w = laadWachtrij();
+      if (!w.length) break;
+      const op = w[0];
+      await voerOpUit(client, op);
+      const huidig = laadWachtrij();
+      const i = huidig.findIndex((o) => JSON.stringify(o) === JSON.stringify(op));
+      if (i !== -1) huidig.splice(i, 1);
+      bewaarWachtrij(huidig);
+    }
+    // 2. Alles ophalen.
+    const [dRes, oRes, fRes] = await Promise.all([
+      client.from("recepten_datums").select("slug,datum"),
+      client.from("recepten_opmerkingen").select("id,slug,tekst,datum"),
+      client.from("recepten_favorieten").select("slug")
+    ]);
+    for (const r of [dRes, oRes, fRes]) if (r.error) throw r.error;
+    let cloud = {
+      cloudDatums: dRes.data || [],
+      cloudOpm: oRes.data || [],
+      cloudFav: fRes.data || []
+    };
+    // 3. Eerste keer: samenvoegen. Daarna: cloud is de waarheid.
+    if (localStorage.getItem(EERSTE_SYNC_SLEUTEL) !== "1") {
+      cloud = await eersteMerge(client, cloud.cloudDatums, cloud.cloudOpm, cloud.cloudFav);
+    }
+    // Kwam er tijdens het syncen een nieuwe wijziging bij, dan eerst
+    // die wegsturen en opnieuw ophalen in plaats van lokaal te overschrijven.
+    if (laadWachtrij().length) {
+      syncOpnieuw = true;
+    } else {
+      const veranderd = pasCloudToe(cloud.cloudDatums, cloud.cloudOpm, cloud.cloudFav);
+      const actief = document.activeElement;
+      const aanHetTypen = actief && ["INPUT", "TEXTAREA", "SELECT"].includes(actief.tagName);
+      if (veranderd && !aanHetTypen) route(false);
+    }
+    laatsteSync = Date.now();
+    gelukt = true;
+    const tijd = new Date().toLocaleTimeString("nl-BE", { hour: "2-digit", minute: "2-digit" });
+    syncStatus(`Ingelogd als ${syncGebruiker.email} — sync aan. Laatst gesynct om ${tijd}.`);
+  } catch (e) {
+    if (tabellenOntbreken(e)) {
+      syncStatus(`Ingelogd als ${syncGebruiker.email}, maar de sync-tabellen ontbreken nog in Supabase. ` +
+        "Draai eerst supabase-recepten.sql in de SQL Editor van het Vocabulaire-project. " +
+        "Tot dan staat je data alleen op dit toestel.", "fout");
+    } else {
+      syncStatus("Sync mislukt: " + ((e && e.message) || "geen verbinding") +
+        ". Je wijzigingen staan veilig op dit toestel en worden automatisch opnieuw geprobeerd.", "fout");
+    }
+  } finally {
+    syncBezig = false;
+    if (gelukt && syncOpnieuw) {
+      syncOpnieuw = false;
+      syncNu(true);
+    } else {
+      syncOpnieuw = false;
+    }
+  }
+}
+
+function vertaalAuthFout(error) {
+  const m = String((error && error.message) || "").toLowerCase();
+  if (m.includes("invalid login credentials")) return "e-mailadres of wachtwoord klopt niet.";
+  if (m.includes("email not confirmed")) return "dit e-mailadres is nog niet bevestigd.";
+  return (error && error.message) || "onbekende fout.";
+}
+async function syncInloggen() {
+  const client = maakSyncClient();
+  if (!client) {
+    syncStatus("Sync niet beschikbaar: Supabase kon niet geladen worden. Probeer opnieuw met verbinding.", "fout");
+    return;
+  }
+  const email = document.getElementById("sync-email").value.trim();
+  const wachtwoord = document.getElementById("sync-wachtwoord").value;
+  if (!email || !wachtwoord) {
+    syncStatus("Vul je e-mailadres en wachtwoord in.", "fout");
+    return;
+  }
+  syncStatus("Inloggen…");
+  const { data, error } = await client.auth.signInWithPassword({ email, password: wachtwoord });
+  if (error) {
+    syncStatus("Inloggen mislukt: " + vertaalAuthFout(error), "fout");
+    return;
+  }
+  document.getElementById("sync-wachtwoord").value = "";
+  syncGebruiker = data.user;
+  localStorage.setItem(SYNC_ACTIEF_SLEUTEL, "1");
+  syncUiBijwerken();
+  syncNu(true);
+}
+async function syncUitloggen() {
+  const client = maakSyncClient();
+  if (client) { try { await client.auth.signOut(); } catch (e) { /* lokaal toch uitloggen */ } }
+  syncGebruiker = null;
+  syncUiBijwerken();
+  syncStatus("Uitgelogd — data alleen op dit toestel. Log in om automatisch te syncen over je toestellen.");
+}
+async function syncStart() {
+  const client = maakSyncClient();
+  if (!client) {
+    syncStatus("Sync niet beschikbaar: Supabase kon niet geladen worden (offline?). Je data staat op dit toestel.", "fout");
+    syncUiBijwerken();
+    return;
+  }
+  try {
+    const { data } = await client.auth.getSession();
+    syncGebruiker = (data && data.session && data.session.user) || null;
+  } catch (e) {
+    syncGebruiker = null;
+  }
+  syncUiBijwerken();
+  if (syncGebruiker) {
+    localStorage.setItem(SYNC_ACTIEF_SLEUTEL, "1");
+    syncNu(true);
+  } else {
+    syncStatus("Niet ingelogd — data alleen op dit toestel. Log in om automatisch te syncen over je toestellen.");
+  }
+  client.auth.onAuthStateChange((event, session) => {
+    const vorigeId = syncGebruiker && syncGebruiker.id;
+    syncGebruiker = (session && session.user) || null;
+    syncUiBijwerken();
+    if (syncGebruiker && syncGebruiker.id !== vorigeId) {
+      localStorage.setItem(SYNC_ACTIEF_SLEUTEL, "1");
+      syncNu(true);
+    } else if (!syncGebruiker) {
+      syncStatus("Niet ingelogd — data alleen op dit toestel. Log in om automatisch te syncen over je toestellen.");
+    }
+  });
+}
+document.getElementById("sync-inloggen").addEventListener("click", syncInloggen);
+document.getElementById("sync-uitloggen").addEventListener("click", syncUitloggen);
+document.getElementById("sync-nu").addEventListener("click", () => syncNu(true));
+document.getElementById("sync-wachtwoord").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") syncInloggen();
+});
+window.addEventListener("focus", () => { if (syncGebruiker) syncNu(); });
+window.addEventListener("online", () => { if (syncGebruiker) syncNu(true); });
+setInterval(() => {
+  if (syncGebruiker && document.visibilityState === "visible") syncNu();
+}, 60000);
+
 /* ---------- Start ---------- */
 async function start() {
   try {
@@ -637,6 +1051,7 @@ async function start() {
   }
   route(true);
   controleerVersie();
+  syncStart();
 }
 start();
 
