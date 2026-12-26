@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Recepten">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <div id="update-banner" class="update-banner" hidden>
@@ -26,9 +26,31 @@
 
 <footer>
   <span id="versie"></span>
+  <div class="sync">
+    <p class="sync-titel">Sync over toestellen</p>
+    <p id="sync-status" class="sync-status" hidden></p>
+    <div id="sync-login">
+      <p class="backup-uitleg">Log één keer in per toestel (zelfde account als HoReCaLog).
+      Daarna syncen je datums, opmerkingen en favorieten automatisch over al je toestellen.</p>
+      <div class="sync-velden">
+        <input type="email" id="sync-email" placeholder="E-mailadres" autocomplete="username"
+          aria-label="E-mailadres">
+        <input type="password" id="sync-wachtwoord" placeholder="Wachtwoord"
+          autocomplete="current-password" aria-label="Wachtwoord">
+        <button type="button" id="sync-inloggen">Inloggen</button>
+      </div>
+    </div>
+    <div id="sync-ingelogd" hidden>
+      <p class="backup-uitleg">Ingelogd als <span id="sync-email-ingelogd"></span></p>
+      <div class="backup-knoppen">
+        <button type="button" id="sync-nu">Nu syncen</button>
+        <button type="button" id="sync-uitloggen">Uitloggen</button>
+      </div>
+    </div>
+  </div>
   <div class="backup">
-    <p class="backup-uitleg">Je favorieten, datums en opmerkingen staan alleen op dit toestel.
-    Maak af en toe een back-up, of verhuis ze naar een ander toestel.</p>
+    <p class="backup-uitleg">Back-up van je favorieten, datums en opmerkingen,
+    als extra vangnet naast de sync.</p>
     <div class="backup-knoppen">
       <button type="button" id="backup-export">Back-up downloaden</button>
       <button type="button" id="backup-import">Back-up importeren</button>
@@ -40,6 +62,7 @@
 
 <div id="toast" class="toast" hidden></div>
 
-<script src="app.js?v=3"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>
