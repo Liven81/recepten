@@ -1,5 +1,5 @@
 "use strict";
-const APP_VERSIE = "1.3.1";
+const APP_VERSIE = "1.3.2";
 const CATEGORIEEN = ["Varken", "Gevogelte", "Vis", "Divers", "Rund & kalf"];
 const NIVEAUS = ["Beginner", "Intermediate", "Expert"];
 const FAV_SLEUTEL = "recepten-favorieten";
